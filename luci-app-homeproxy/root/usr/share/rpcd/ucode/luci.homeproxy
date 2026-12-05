@@ -23,7 +23,7 @@ function hasKernelModule(kmod) {
 
 const RESOURCES = {
 	geoip_cn: {
-		source: 'https://cdn.jsdelivr.net/gh/SagerNet/sing-geoip@rule-set/geoip-cn.srs',
+		source: 'https://github.com/dominodu/china-geoip-srs/releases/latest/download/geoip_cn.srs',
 		version: `${HP_DIR}/resources/geoip_cn.ver`
 	},
 	geosite_cn: {

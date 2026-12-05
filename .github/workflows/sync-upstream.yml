@@ -1,0 +1,99 @@
+name: Sync upstream + keep custom geoip source
+
+# 每天从 VIKINGYFY/packages 同步最新 homeproxy 代码到你的 fork，
+# 同步后自动重新应用"IP 集源指向自建 china-geoip-srs"的改动。
+# 这样上游的功能/bug 修复你能收到，而 IP 源始终是你自己的。
+#
+# 时序（UTC）：00:17 build srs → 00:27 本同步 → 00:47 preset 写入 srs
+on:
+  schedule:
+    - cron: '27 0 * * *'   # UTC 00:27 = 北京 08:27
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Configure git + backup custom files
+        run: |
+          git config user.name github-actions[bot]
+          git config user.email github-actions[bot]@users.noreply.github.com
+          git remote add upstream https://github.com/VIKINGYFY/packages.git
+          mkdir -p /tmp/hp-custom/.github/workflows /tmp/hp-custom/resources /tmp/hp-custom/root /tmp/hp-custom/rpcd
+          cp README.md /tmp/hp-custom/root/README.md
+          cp luci-app-homeproxy/root/usr/share/rpcd/ucode/luci.homeproxy /tmp/hp-custom/rpcd/luci.homeproxy
+          cp .github/workflows/update-geoip.yml /tmp/hp-custom/.github/workflows/
+          cp .github/workflows/sync-upstream.yml /tmp/hp-custom/.github/workflows/
+          for f in geoip_cn.srs geoip_cn.ver; do
+            p="luci-app-homeproxy/root/etc/homeproxy/resources/$f"
+            [ -f "$p" ] && cp "$p" "/tmp/hp-custom/resources/$f"
+          done
+          echo "backed up:"
+          find /tmp/hp-custom -type f
+
+      - name: Reset to upstream main
+        run: |
+          git fetch upstream
+          git reset --hard upstream/main
+
+      - name: Restore custom files
+        run: |
+          mkdir -p .github/workflows
+          cp /tmp/hp-custom/.github/workflows/*.yml .github/workflows/
+          cp /tmp/hp-custom/root/README.md README.md
+          cp /tmp/hp-custom/rpcd/luci.homeproxy luci-app-homeproxy/root/usr/share/rpcd/ucode/luci.homeproxy
+          for f in geoip_cn.srs geoip_cn.ver; do
+            [ -f "/tmp/hp-custom/resources/$f" ] && \
+              cp "/tmp/hp-custom/resources/$f" "luci-app-homeproxy/root/etc/homeproxy/resources/$f"
+          done
+
+      - name: Re-apply geoip source patch
+        run: |
+          python3 - <<'PY'
+          import re
+          p = "luci-app-homeproxy/root/etc/homeproxy/scripts/update_resources.sh"
+          s = open(p, encoding="utf-8").read()
+          s, n1 = re.subn(
+              r'^GEOIP_SOURCE=.*$',
+              'GEOIP_SOURCE="${GEOIP_SOURCE:-https://github.com/dominodu/china-geoip-srs/releases/latest/download/geoip_cn.srs}"',
+              s, count=1, flags=re.M)
+          s, n2 = re.subn(
+              r'^GEOIP_VERSION_URL=.*$',
+              'GEOIP_VERSION_URL="${GEOIP_VERSION_URL:-https://github.com/dominodu/china-geoip-srs/releases/latest}"',
+              s, count=1, flags=re.M)
+          if n1 != 1 or n2 != 1:
+              raise SystemExit(f"patch failed: GEOIP_SOURCE matched {n1}, GEOIP_VERSION_URL matched {n2}")
+          assert "dominodu/china-geoip-srs" in s
+          open(p, "w", encoding="utf-8").write(s)
+          print(f"patched: source={n1} version={n2}")
+
+          # patch the LuCI status page source string (display only)
+          u = "luci-app-homeproxy/root/usr/share/rpcd/ucode/luci.homeproxy"
+          t = open(u, encoding="utf-8").read()
+          t, n3 = re.subn(
+              r"(geoip_cn:\s*\{[\s\S]*?source:\s*)'[^']*'",
+              lambda m: m.group(1) + "'https://github.com/dominodu/china-geoip-srs/releases/latest/download/geoip_cn.srs'",
+              t, count=1)
+          if n3 != 1:
+              raise SystemExit(f"ucode geoip_cn source patch failed: matched {n3}")
+          open(u, "w", encoding="utf-8").write(t)
+          print(f"patched ucode source={n3}")
+          PY
+
+      - name: Commit and push
+        run: |
+          git add -A
+          if git diff --cached --quiet; then
+            echo "already up to date with upstream"
+          else
+            git commit -m "chore: sync upstream + reapply custom geoip source"
+            git push --force origin main
+          fi

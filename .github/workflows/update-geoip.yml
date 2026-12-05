@@ -1,0 +1,31 @@
+name: Update HomeProxy geoip preset
+
+on:
+  schedule:
+    - cron: '47 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  preset:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Update geoip rule set
+        env:
+          GEOIP_SOURCE: https://github.com/dominodu/china-geoip-srs/releases/latest/download/geoip_cn.srs
+          GEOIP_VERSION_URL: https://github.com/dominodu/china-geoip-srs/releases/latest
+        run: bash .github/scripts/update-homeproxy-geodata.sh
+
+      - name: Commit preset
+        run: |
+          git config user.name github-actions[bot]
+          git config user.email github-actions[bot]@users.noreply.github.com
+          git add luci-app-homeproxy/root/etc/homeproxy/resources/
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update geoip preset to $(cat luci-app-homeproxy/root/etc/homeproxy/resources/geoip_cn.ver)"
+            git push
+          fi
